@@ -1,0 +1,158 @@
+version: '3.8'
+
+services:
+  database:
+    image: postgres:15
+    environment:
+      POSTGRES_DB: ${DB_NAME}
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database/init:/docker-entrypoint-initdb.d
+    networks:
+      - identity_network
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - identity_network
+    restart: unless-stopped
+
+  captive-portal:
+    build: ./services/captive-portal
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - DB_HOST=database
+      - DB_USER=${DB_USER}
+      - DB_PASSWORD=${DB_PASSWORD}
+      - DB_NAME=${DB_NAME}
+      - REDIS_HOST=redis
+      - EMAIL_SERVICE_URL=http://email-service:3001
+      - FIREWALL_CONTROLLER_URL=http://firewall-controller:8000
+      - CAPTIVE_PORTAL_URL=${CAPTIVE_PORTAL_URL}
+      - GUEST_MASTER_NAME=${GUEST_MASTER_NAME}
+      - GUEST_MASTER_EMAIL=${GUEST_MASTER_EMAIL}
+      - GUEST_MASTER_PHONE=${GUEST_MASTER_PHONE}
+    depends_on:
+      - database
+      - redis
+      - email-service
+    networks:
+      - identity_network
+    restart: unless-stopped
+
+  email-service:
+    build: ./services/email-service
+    ports:
+      - "3001:3001"
+    environment:
+      - NODE_ENV=production
+      - GRAPH_CLIENT_ID=${GRAPH_CLIENT_ID}
+      - GRAPH_CLIENT_SECRET=${GRAPH_CLIENT_SECRET}
+      - GRAPH_TENANT_ID=${GRAPH_TENANT_ID}
+      - GRAPH_SENDER_EMAIL=${GRAPH_SENDER_EMAIL}
+      - FIREWALL_CONTROLLER_URL=http://firewall-controller:8000
+      - CAPTIVE_PORTAL_URL=${CAPTIVE_PORTAL_URL}
+    depends_on:
+      - redis
+    networks:
+      - identity_network
+    restart: unless-stopped
+
+  firewall-controller:
+    build: ./services/firewall-controller
+    ports:
+      - "8000:8000"
+    environment:
+      - UNIFI_HOST=${UNIFI_HOST}
+      - UNIFI_USERNAME=${UNIFI_USERNAME}
+      - UNIFI_PASSWORD=${UNIFI_PASSWORD}
+      - DB_HOST=database
+      - DB_USER=${DB_USER}
+      - DB_PASSWORD=${DB_PASSWORD}
+      - DB_NAME=${DB_NAME}
+      - QUARANTINE_VLAN=${QUARANTINE_VLAN}
+      - EMAIL_ACCESS_VLAN=${EMAIL_ACCESS_VLAN}
+      - FULL_ACCESS_VLAN=${FULL_ACCESS_VLAN}
+      - BLOCKED_VLAN=${BLOCKED_VLAN}
+    depends_on:
+      - database
+    networks:
+      - identity_network
+    restart: unless-stopped
+
+  network-monitor:
+    build: ./services/network-monitor
+    environment:
+      - DB_HOST=database
+      - DB_USER=${DB_USER}
+      - DB_PASSWORD=${DB_PASSWORD}
+      - DB_NAME=${DB_NAME}
+      - NETFLOW_PORT=2055
+      - SFLOW_PORT=6343
+    ports:
+      - "2055:2055/udp"
+      - "6343:6343/udp"
+    depends_on:
+      - database
+    networks:
+      - identity_network
+    restart: unless-stopped
+
+  admin-api:
+    build: ./services/admin-api
+    ports:
+      - "8080:8080"
+    environment:
+      - NODE_ENV=production
+      - DB_HOST=database
+      - DB_USER=${DB_USER}
+      - DB_PASSWORD=${DB_PASSWORD}
+      - DB_NAME=${DB_NAME}
+      - REDIS_HOST=redis
+      - JWT_SECRET=${JWT_SECRET}
+      - FIREWALL_CONTROLLER_URL=http://firewall-controller:8000
+      - ADMIN_URL=${ADMIN_URL}
+      - GUEST_URL=${GUEST_URL}
+    depends_on:
+      - database
+      - redis
+      - firewall-controller
+    networks:
+      - identity_network
+    restart: unless-stopped
+
+  nginx:
+    image: nginx:alpine
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./config/nginx.conf:/etc/nginx/nginx.conf
+      - ./config/ssl:/etc/ssl/certs
+      - ./config/certbot-webroot:/var/www/certbot
+    depends_on:
+      - captive-portal
+      - admin-api
+      - email-service
+    networks:
+      - identity_network
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  redis_data:
+
+networks:
+  identity_network:
+    driver: bridge
